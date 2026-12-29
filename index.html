@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Gym</title>
+<style>
+body{margin:0;background:#17202E;color:#F4F7FB;font:17px system-ui;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:480px;margin:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid #52647F;border-radius:12px;background:#17202E;min-height:44px;padding:0 12px;box-sizing:border-box}
+.go{background:#FFB547;color:#17202E;border:0;font-weight:700;min-height:60px}
+details,.card{background:#222E40;border-radius:16px;padding:12px}
+summary{min-height:32px;font-weight:600}
+.row{display:flex;gap:4px;align-items:center;justify-content:space-between;margin:8px 0}
+.row input{width:56px;text-align:center;padding:0}.row button{width:44px;padding:0}
+.big{font-size:72px;font-weight:700;margin:0}small{color:#9FB0C6}
+#rest{position:fixed;inset:0;background:#0F1724;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:32px}
+#rest[hidden]{display:none}
+</style></head><body>
+<main id="app">Loading…</main>
+<div id="rest" hidden><div>Rest</div><p class="big" id="rt"></p><button class="go" data-a="next">Start next set</button></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient('YOUR_SUPABASE_URL', 'YOUR_PUBLISHABLE_KEY');
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const clock = ms => { const s = Math.floor(ms/1000); return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`; };
+const day = d => new Date(d).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'});
+let plans=[], logs=[], view='home', edit=null, open=0;
+let cur = JSON.parse(localStorage.getItem('gym') || 'null'); // survives reloads
+const keep = () => localStorage.setItem('gym', JSON.stringify(cur));
+
+async function load(){
+  const {data:{session}} = await db.auth.getSession();
+  if(!session){ view='login'; return render(); }
+  const p = await db.from('gym_plans').select().order('position');
+  const w = await db.from('gym_workouts').select().order('started_at',{ascending:false});
+  if(p.error || w.error) return $('#app').textContent = (p.error||w.error).message;
+  plans=p.data; logs=w.data; view = cur ? 'work' : 'home'; render();
+}
+function nextPlan(){
+  const i = plans.findIndex(p => p.id === logs.find(l => l.plan_id)?.plan_id);
+  return plans[(i+1) % plans.length];
+}
+function start(plan){
+  const entries = plan.exercises.map(x => {
+    const last = logs.flatMap(l => l.entries).find(e => e.name === x.name);
+    const sets = Array.from({length:x.sets}, (_,i) => {
+      const s = last?.sets[i] || last?.sets.at(-1) || x;
+      return {kg:s.kg, reps:s.reps, done:false};
+    });
+    return {name:x.name, comment:'', sets};
+  });
+  cur = {plan_id:plan.id, name:plan.name, started_at:new Date().toISOString(), entries};
+  open=0; view='work'; keep(); render();
+}
+const num = (i,j,k,v,step) => `<button data-a="step" data-v="${i},${j},${k},${-step}">−</button>
+<input inputmode="decimal" aria-label="${k}" data-f="${i},${j},${k}" value="${v}"><button data-a="step" data-v="${i},${j},${k},${step}">+</button>`;
+
+function render(){
+  let h='';
+  if(view==='login') h=`<h1>Gym</h1><input id="em" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Password"><button class="go" data-a="login">Sign in</button>`;
+  if(view==='home'){ const n=nextPlan();
+    h=`<div id="date"></div><p class="big" id="now"></p><div class="card">Next workout</div>
+    <select id="plan">${plans.map(p=>`<option value="${p.id}" ${p===n?'selected':''}>${esc(p.name)}</option>`)}</select>
+    <button class="go" data-a="start">Start workout</button><button data-a="go" data-v="history">History</button><button data-a="go" data-v="plans">Plans</button>`; }
+  if(view==='work') h=`<div class="row"><b>${esc(cur.name)}</b><b id="timer"></b></div>`+cur.entries.map((e,i)=>`
+    <details data-i="${i}" ${i===open?'open':''}><summary>${esc(e.name)} <small>${e.sets.filter(s=>s.done).length}/${e.sets.length}</small></summary>
+    <small>kg, then reps</small>${e.sets.map((s,j)=>`<div class="row">${num(i,j,'kg',s.kg,1)}${num(i,j,'reps',s.reps,1)}
+    <button data-a="done" data-v="${i},${j}" ${s.done?'class="go" style="min-height:44px"':''}>✓</button></div>`).join('')}
+    <input style="width:100%" placeholder="Comment" data-c="${i}" value="${esc(e.comment)}"></details>`).join('')+
+    `<button class="go" data-a="finish">Finish workout</button><button data-a="cancel">Discard</button>`;
+  if(view==='history') h=`<button data-a="go" data-v="home">Back</button>`+logs.map(l=>`<details><summary>${esc(l.name)} <small>${day(l.started_at)}${l.ended_at?', '+clock(new Date(l.ended_at)-new Date(l.started_at)):''}</small></summary>
+    ${l.entries.map(e=>`<p>${esc(e.name)}<br><small>${e.sets.map(s=>`${s.kg}×${s.reps}`).join(', ')} ${esc(e.comment)}</small></p>`).join('')}</details>`).join('');
+  if(view==='plans') h=`<button data-a="go" data-v="home">Back</button>`+plans.map((p,i)=>`<button data-a="edit" data-v="${i}">${esc(p.name)}</button>`).join('')+`<button class="go" data-a="edit" data-v="new">New plan</button>`;
+  if(view==='edit') h=`<input id="pn" placeholder="Plan name" value="${esc(edit.name)}"><small>One per line: name, sets, reps, kg</small>
+    <textarea id="px" rows="10">${esc(edit.exercises.map(x=>[x.name,x.sets,x.reps,x.kg].join(', ')).join('\n'))}</textarea>
+    <button class="go" data-a="save">Save plan</button><button data-a="go" data-v="plans">Cancel</button>`;
+  $('#app').innerHTML=h; tick();
+}
+function tick(){
+  if($('#now')){ $('#now').textContent=new Date().toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}); $('#date').textContent=day(Date.now()); }
+  if($('#timer')) $('#timer').textContent=clock(Date.now()-new Date(cur.started_at));
+  if(cur?.rest){ $('#rt').textContent=clock(Date.now()-cur.rest); }
+  $('#rest').hidden = !(view==='work' && cur?.rest);
+}
+setInterval(tick,500);
+
+document.addEventListener('toggle', e => { if(e.target.open && e.target.dataset.i) open=+e.target.dataset.i; }, true);
+document.addEventListener('input', e => {
+  const {f,c} = e.target.dataset;
+  if(f){ const [i,j,k]=f.split(','); cur.entries[i].sets[j][k]=parseFloat(e.target.value.replace(',','.'))||0; keep(); }
+  if(c){ cur.entries[c].comment=e.target.value; keep(); }
+});
+document.addEventListener('click', async ev => {
+  const b=ev.target.closest('[data-a]'); if(!b) return;
+  const {a,v}=b.dataset;
+  if(a==='login'){ const {error}=await db.auth.signInWithPassword({email:$('#em').value,password:$('#pw').value}); return error ? alert(error.message) : load(); }
+  if(a==='start') return start(plans.find(p=>p.id===$('#plan').value));
+  if(a==='go') view=v;
+  if(a==='step'){ const [i,j,k,d]=v.split(','); const s=cur.entries[i].sets[j]; s[k]=Math.max(0,s[k]+ +d); keep(); }
+  if(a==='done'){ const [i,j]=v.split(','); const s=cur.entries[i].sets[j]; s.done=!s.done; cur.rest=s.done?Date.now():null; keep(); }
+  if(a==='next'){ cur.rest=null; keep(); }
+  if(a==='cancel'){ if(!confirm('Discard workout?')) return; cur=null; keep(); view='home'; }
+  if(a==='finish'){
+    const entries=cur.entries.map(e=>({...e,sets:e.sets.filter(s=>s.done)})).filter(e=>e.sets.length||e.comment);
+    if(!entries.length) return alert('No sets checked yet.');
+    const {rest,...row}=cur;
+    const {error}=await db.from('gym_workouts').insert({...row,entries,ended_at:new Date().toISOString()});
+    if(error) return alert('Not saved, try again: '+error.message);
+    cur=null; keep(); return load();
+  }
+  if(a==='edit'){ edit=v==='new'?{name:'',exercises:[],position:plans.length}:plans[v]; view='edit'; }
+  if(a==='save'){
+    const exercises=$('#px').value.split('\n').filter(l=>l.trim()).map(l=>{ const [name,sets,reps,kg]=l.split(',').map(s=>s.trim()); return {name,sets:+sets||3,reps:+reps||10,kg:+kg||0}; });
+    const {error}=await db.from('gym_plans').upsert({...edit,name:$('#pn').value||'New plan',exercises});
+    return error ? alert(error.message) : load();
+  }
+  render();
+});
+load();
+</script></body></html>
